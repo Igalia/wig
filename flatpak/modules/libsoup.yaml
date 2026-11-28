@@ -10,4 +10,4 @@ config-opts:
 sources:
   - type: git
     url: https://gitlab.gnome.org/GNOME/libsoup.git
-    commit: 2756d0076654b680d2021a08b9f2bd9d36d7ae1b
+    commit: d7d2a4514ce734c279af9715354036f95f2936fb

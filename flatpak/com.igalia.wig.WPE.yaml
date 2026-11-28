@@ -67,4 +67,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/WebKit/WebKit.git
-        commit: f31b755f63d3084e7c50d16de75e11575dec8994
+        commit: 036b83b92235f8a881f203286b9387a7a4cd10ee
