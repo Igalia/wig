@@ -1,0 +1,33 @@
+id: com.igalia.SparkleCDM.Module.widevine
+branch: master
+runtime: com.igalia.wig.WPE
+runtime-version: master
+sdk: org.gnome.Sdk//51
+build-extension: true
+appstream-compose: false
+separate-locales: false
+
+build-options:
+  prefix: /app/lib/sparkle-cdm/widevine
+
+modules:
+  - name: sparkle-cdm-widevine-blob
+    buildsystem: meson
+    no-make-install: true
+    config-opts:
+      - --buildtype=release
+    post-install:
+      # merge-dirs pulls the extension root into the directory sparkle-cdm scans,
+      # so the module has to sit there rather than in meson's install location.
+      - install -Dm755 libsparkle-cdm-widevine-blob.so -t ${FLATPAK_DEST}
+    sources:
+      - type: git
+        url: https://github.com/Sparkle-CDM/sparkle-cdm-wv-blob-plugin.git
+        commit: 5fbf1102c2b5f275e9f4bbe0c2342cc00c911ccc
+      - type: git
+        url: https://chromium.googlesource.com/chromium/cdm
+        commit: d6c4e1ea4c8fc3dcd98ac3ab5a981f63067223a4
+        dest: subprojects/chromium-cdm
+      - type: shell
+        commands:
+          - patch -d subprojects/chromium-cdm -p1 < subprojects/packagefiles/0001-Add-basic-meson-and-cmake-build-files.patch

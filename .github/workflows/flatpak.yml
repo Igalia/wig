@@ -24,6 +24,7 @@ jobs:
       pages-url: ${{ steps.repository.outputs.pages-url }}
       wpe-master: ${{ github.event_name == 'workflow_dispatch' && inputs.wpe-master || steps.filter.outputs.wpe-master }}
       wpe-2.54: ${{ github.event_name == 'workflow_dispatch' && inputs.wpe-2-54 || steps.filter.outputs['wpe-2.54'] }}
+      widevine: ${{ steps.filter.outputs.widevine }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v3
@@ -45,6 +46,8 @@ jobs:
             wpe-2.54:
               - *wpe-shared
               - 'flatpak/com.igalia.wig.WPE-2.54.yaml'
+            widevine:
+              - 'flatpak/com.igalia.SparkleCDM.Module.widevine.yaml'
 
       - name: Resolve repository names
         id: repository
@@ -245,16 +248,95 @@ jobs:
           path: wig-${{ matrix.branch }}-${{ matrix.arch }}.flatpak
           if-no-files-found: error
 
+  build-widevine-flatpak:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+      volumes:
+        - /var/lib/flatpak
+    needs:
+      - check-wpe-inputs
+      - build-wpe-flatpak
+    if: >-
+      !cancelled() &&
+      needs.check-wpe-inputs.result == 'success' &&
+      (needs.build-wpe-flatpak.result == 'success' || needs.build-wpe-flatpak.result == 'skipped') &&
+      (needs.check-wpe-inputs.outputs.widevine == 'true' ||
+       needs.check-wpe-inputs.outputs.wpe-master == 'true')
+    permissions:
+      contents: read
+    env:
+      BRANCH: master
+      ARCH: x86_64
+      BUNDLE: sparkle-cdm-widevine-master-x86_64.flatpak
+      WPE_BUNDLE_NAME: wpe-base-master-x86_64.flatpak
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Resolve the WPE base app to build against
+        env:
+          CHANGED: ${{ needs.check-wpe-inputs.outputs.wpe-master }}
+          WPE_RESULT: ${{ needs.build-wpe-flatpak.result }}
+        run: |
+          if [ "$WPE_RESULT" = 'success' ] && [ "$CHANGED" = 'true' ]; then
+            echo "WPE_BUNDLE=$WPE_BUNDLE_NAME" >> "$GITHUB_ENV"
+          fi
+
+      - name: Download WPE bundle
+        if: env.WPE_BUNDLE != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: wpe-base-master-x86_64.flatpak
+
+      - name: Install WPE base app
+        if: env.WPE_BUNDLE != ''
+        run: |
+          flatpak install --system --noninteractive --assumeyes \
+            --bundle "$WPE_BUNDLE"
+
+      - name: Install published WPE base app
+        if: env.WPE_BUNDLE == ''
+        env:
+          PAGES_URL: ${{ needs.check-wpe-inputs.outputs.pages-url }}
+        run: |
+          flatpak remote-add --system --if-not-exists --from wig "$PAGES_URL/wig.flatpakrepo"
+          dbus-run-session flatpak install --system --noninteractive --assumeyes \
+            wig "com.igalia.wig.WPE//$BRANCH"
+
+      - name: Build Widevine module
+        run: |
+          flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --system --noninteractive --assumeyes --or-update \
+            flathub org.gnome.Sdk//51
+          flatpak-builder --force-clean --disable-rofiles-fuse \
+            --repo=_flatpak-repo _flatpak-build flatpak/com.igalia.SparkleCDM.Module.widevine.yaml
+
+      - name: Create Widevine bundle
+        run: |
+          flatpak build-bundle --runtime _flatpak-repo "$BUNDLE" \
+            --arch="$ARCH" \
+            com.igalia.SparkleCDM.Module.widevine "$BRANCH"
+
+      - name: Upload Widevine bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sparkle-cdm-widevine-master-x86_64.flatpak
+          path: sparkle-cdm-widevine-master-x86_64.flatpak
+          if-no-files-found: error
+
   publish-flatpaks:
     runs-on: ubuntu-latest
     needs:
       - check-wpe-inputs
       - build-wig-flatpak
+      - build-widevine-flatpak
     if: >-
       !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
-      needs.build-wig-flatpak.result == 'success'
+      needs.build-wig-flatpak.result == 'success' &&
+      (needs.build-widevine-flatpak.result == 'success' || needs.build-widevine-flatpak.result == 'skipped')
     permissions:
       contents: read
       packages: write
