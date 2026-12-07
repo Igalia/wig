@@ -425,7 +425,8 @@ static gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_eve
    * default error page, which would otherwise replace the rendered content.
    * Cancelled loads are treated the same way. */
   if (g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
-      || g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)) {
+      || g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
+      || g_error_matches(error, WEBKIT_MEDIA_ERROR, WEBKIT_MEDIA_ERROR_WILL_HANDLE_LOAD)) {
     g_debug("[load-failed]   -> suppressing error page (policy/cancelled), returning TRUE");
     return TRUE;
   }
@@ -1320,6 +1321,17 @@ WebKitNetworkSession *wig_application_get_network_session(WigApplication *app)
   return app->network_session;
 }
 
+static gboolean response_is_attachment(WebKitURIResponse *response)
+{
+  SoupMessageHeaders *headers = webkit_uri_response_get_http_headers(response);
+  g_autofree char *disposition = NULL;
+
+  if (!headers || !soup_message_headers_get_content_disposition(headers, &disposition, NULL))
+    return FALSE;
+
+  return g_ascii_strcasecmp(disposition, "attachment") == 0;
+}
+
 static gboolean on_web_view_decide_policy(WebKitWebView *web_view, WebKitPolicyDecision *decision,
                                           WebKitPolicyDecisionType decision_type, WigApplication *app)
 {
@@ -1339,6 +1351,11 @@ static gboolean on_web_view_decide_policy(WebKitWebView *web_view, WebKitPolicyD
   g_debug("[response-policy]   uri=%s request_uri=%s mime=%s status=%u mime_supported=%d main_resource=%d",
           response_uri ? response_uri : "(null)", uri_request ? webkit_uri_request_get_uri(uri_request) : "(null)",
           mime_type ? mime_type : "(null)", status_code, mime_supported, main_resource);
+
+  if (main_resource && uri_response && response_is_attachment(uri_response)) {
+    webkit_policy_decision_download(decision);
+    return TRUE;
+  }
 
   if (mime_supported) {
     webkit_policy_decision_use(decision);
