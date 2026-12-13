@@ -1,0 +1,100 @@
+From 09134666c349518aabfc3c9e281f4e5270c36282 Mon Sep 17 00:00:00 2001
+From: Patrick Griffis <pgriffis@igalia.com>
+Date: Sat, 12 Dec 2026 14:10:34 -0600
+Subject: [PATCH] system: Don't unload the module after registering element
+ types
+
+g_module_check_init() registered the decryptor element types before
+loading the Widevine CDM, then returned g_module_error(). When the CDM
+was missing, GModule treated the check as failed and unloaded the
+module, leaving the GTypes and element factories pointing at unmapped
+code. The next pipeline that asked for a decryptor (e.g. WebKit's Thunder
+parser autoplugging a camera stream) jumped into whatever library was
+mapped there later.
+
+Only register the element types once the CDM has loaded, and return an
+explicit result instead of relying on g_module_error() reflecting the
+last GModule call.
+
+Since GTypes cannot be unregistered, make the module resident in the
+processes that register the element types. A resident module never gets
+g_module_unload() called, so deinitialize the CDM from an atexit()
+handler there instead.
+---
+ src/system.cpp | 32 +++++++++++++++++++++-----------
+ 1 file changed, 21 insertions(+), 11 deletions(-)
+
+diff --git a/src/system.cpp b/src/system.cpp
+index 86a0b75..3c936ab 100644
+--- a/src/system.cpp
++++ b/src/system.cpp
+@@ -37,6 +37,8 @@
+ #include <gst/base/gstbytereader.h>
+ #include <gst/base/gstbytewriter.h>
+ 
++#include <cstdlib>
++
+ GST_DEBUG_CATEGORY(sparkle_debug_category);
+ #define GST_CAT_DEFAULT sparkle_debug_category
+ 
+@@ -92,13 +94,6 @@ static void loadLibrary(GError** error)
+     GST_DEBUG_CATEGORY_INIT(sparkle_debug_category, "sprklwvblob", 0,
+         "Sparkle-CDM Widevine blob");
+ 
+-    if (g_str_has_suffix(g_get_prgname(), "WebProcess")) {
+-        gst_element_register(nullptr, "sprklwvblobdecryptor", GST_RANK_PRIMARY + 399,
+-            SPKL_TYPE_BLOB_DECRYPTOR);
+-        gst_element_register(nullptr, "sprklwvblobdecryptordec", GST_RANK_PRIMARY + 400,
+-            SPKL_TYPE_BLOB_DECRYPTOR_DECODER);
+-    }
+-
+     g_mutex_init(&s_mutex);
+ 
+     g_autofree gchar* path;
+@@ -120,6 +115,7 @@ static void loadLibrary(GError** error)
+             (gpointer*)&initCdmFunction)) {
+         if (error)
+             g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Widevine CDM init function not found: %s", g_module_error());
++        g_clear_pointer(&s_library, g_module_close);
+         return;
+     }
+ 
+@@ -136,17 +132,31 @@ GModule* library()
+ extern "C" {
+ G_MODULE_EXPORT const gchar* g_module_check_init(GModule* self)
+ {
+-    UNUSED_PARAM(self);
+     GError* error = nullptr;
+ 
+     loadLibrary(&error);
+     if (error) {
+         g_printerr("Unable to initialize blob. Error message: %s\n", error->message);
+         g_clear_error(&error);
+-    } else {
+-        GST_TRACE("CDM blob loaded");
++        return "Widevine CDM could not be loaded";
+     }
+-    return g_module_error();
++
++    GST_TRACE("CDM blob loaded");
++
++    if (g_str_has_suffix(g_get_prgname(), "WebProcess")) {
++        gst_element_register(nullptr, "sprklwvblobdecryptor", GST_RANK_PRIMARY + 399,
++            SPKL_TYPE_BLOB_DECRYPTOR);
++        gst_element_register(nullptr, "sprklwvblobdecryptordec", GST_RANK_PRIMARY + 400,
++            SPKL_TYPE_BLOB_DECRYPTOR_DECODER);
++
++        // The registered GTypes point into this module, so it must never be
++        // unloaded. A resident module never gets g_module_unload() called, so
++        // deinitialize the CDM at process exit instead.
++        g_module_make_resident(self);
++        atexit(closeLibrary);
++    }
++
++    return nullptr;
+ }
+ 
+ G_MODULE_EXPORT void g_module_unload(GModule* self)
+-- 
+2.53.0
+

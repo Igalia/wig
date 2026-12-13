@@ -24,6 +24,8 @@ modules:
       - type: git
         url: https://github.com/Sparkle-CDM/sparkle-cdm-wv-blob-plugin.git
         commit: 5fbf1102c2b5f275e9f4bbe0c2342cc00c911ccc
+      - type: patch
+        path: patches/0001-system-Don-t-unload-the-module-after-registering-ele.patch
       - type: git
         url: https://chromium.googlesource.com/chromium/cdm
         commit: d6c4e1ea4c8fc3dcd98ac3ab5a981f63067223a4
